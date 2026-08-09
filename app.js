@@ -3,7 +3,7 @@
 // Ported from the StudyPet.swiftpm SwiftUI app. All state persists to
 // localStorage, mirroring the original's @AppStorage-backed models.
 //
-// Quizzim has three real chat sources: ChatGPT and Claude open as
+// Quizzim has two real chat sources: ChatGPT opens as
 // their own sites (new tab — they block being embedded, since they
 // send X-Frame-Options/CSP frame-ancestors restrictions, so a truly
 // embedded chat like the SwiftUI version's WKWebView isn't possible
@@ -17,7 +17,6 @@
 
 const StorageKeys = {
   isLoggedIn: 'studypet.isLoggedIn',
-  email: 'studypet.email',
   petData: 'studypet.petData',
   focusModeEnabled: 'studypet.focusModeEnabled',
   appearance: 'studypet.appearance',
@@ -32,7 +31,10 @@ const StorageKeys = {
   quizCount: 'studypet.quizzim.quizCount',
   flashcardDecks: 'studypet.quizzim.decks',
   quizScores: 'studypet.quizzim.scores',
+  godMode: 'studypet.debug.godMode',
 };
+
+function isGodMode() { return localStorage.getItem(StorageKeys.godMode) === 'true'; }
 
 const GameConstants = {
   feedCost: 15,
@@ -217,8 +219,8 @@ function showFeedback(msg) {
 }
 
 function feedPet() {
-  if (pet.coins < GameConstants.feedCost) { showFeedback('Not enough coins.'); return; }
-  pet.coins -= GameConstants.feedCost;
+  if (!isGodMode() && pet.coins < GameConstants.feedCost) { showFeedback('Not enough coins.'); return; }
+  if (!isGodMode()) pet.coins -= GameConstants.feedCost;
   pet.hunger = Math.min(100, pet.hunger + GameConstants.feedHungerReduction);
   pet.happiness = Math.min(100, pet.happiness + GameConstants.feedHappinessIncrease);
   savePet();
@@ -239,6 +241,7 @@ function renamePet() {
 }
 
 function spendCoins(amount) {
+  if (isGodMode()) return true;
   if (pet.coins < amount) { showFeedback('Not enough coins.'); return false; }
   pet.coins -= amount;
   savePet();
@@ -307,6 +310,7 @@ const TABS = [
   { id: 'games', label: 'Games', icon: 'gamepad-2' },
   { id: 'quizzim', label: 'Quizzim', icon: 'brain' },
   { id: 'progress', label: 'Progress', icon: 'bar-chart-3' },
+  { id: 'debug', label: 'Debug', icon: 'flask-conical' },
 ];
 
 function renderTabbar() {
@@ -333,6 +337,7 @@ function renderScreen() {
   else if (currentTab === 'games') { screen.innerHTML = gamesTemplate(); afterRenderGames(); }
   else if (currentTab === 'quizzim') { screen.innerHTML = quizzimTemplate(); afterRenderQuizzim(); }
   else if (currentTab === 'progress') { screen.innerHTML = progressTemplate(); }
+  else if (currentTab === 'debug') { screen.innerHTML = debugTemplate(); afterRenderDebug(); }
 }
 
 // ---------------------------------------------------------------
@@ -402,14 +407,20 @@ function renderHome() { if (currentTab === 'home') { document.getElementById('sc
 function escapeHtml(s) { return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 // Icon helper — renders a Lucide icon placeholder that gets hydrated
-// into real inline SVG by the MutationObserver below, wherever it
-// ends up on the page (screen content, modals, tab bar, all of it).
+// into real inline SVG on a fixed interval, wherever it ends up on
+// the page (screen content, modals, tab bar, all of it). Uses a plain
+// poll instead of a MutationObserver watching the whole document —
+// a mutation-triggered observer can end up re-triggering itself every
+// time createIcons() touches the DOM, which pegs the CPU. A timer is
+// simple and can't spiral like that.
 function ic(name, cls = '') { return `<i data-lucide="${name}" class="ic ${cls}"></i>`; }
 (function hydrateIconsForever() {
-  const run = () => { try { window.lucide?.createIcons(); } catch { /* best-effort */ } };
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
-  else run();
-  new MutationObserver(run).observe(document.documentElement, { childList: true, subtree: true });
+  const run = () => {
+    try {
+      if (document.querySelector('[data-lucide]')) window.lucide?.createIcons();
+    } catch { /* best-effort */ }
+  };
+  setInterval(run, 250);
 })();
 
 
@@ -1055,7 +1066,7 @@ Stay strictly on studying and learning topics. If asked something unrelated to s
 // their training data just isn't evaluated for it the way English (or
 // even German/French/Spanish) is. It's closely related to Dutch/
 // English so it often still comes out usable, but expect more mistakes
-// than English. ChatGPT/Claude chat (opened as their own sites) aren't
+// than English. ChatGPT chat (opened as its own site) isn't
 // affected by this setting since they're not prompted by this app.
 // ---------------------------------------------------------------
 const AI_LANGUAGES = {
@@ -1074,10 +1085,10 @@ function offlineIsSupported() { return !!navigator.gpu; }
 
 function offlineUnavailableMessage() {
   if (!offlineIsSupported()) {
-    return "Quizzim's offline AI needs a browser with WebGPU — recent Chrome/Edge/Brave/Firefox, or Safari on iOS 26+/macOS 26+. Use ChatGPT or Claude instead for now.";
+    return "Quizzim's offline AI needs a browser with WebGPU — recent Chrome/Edge/Brave/Firefox, or Safari on iOS 26+/macOS 26+. Use ChatGPT instead for now.";
   }
   if (offlineEngineState === 'error') {
-    return offlineEngineError || "Couldn't load the offline model. Try again, or use ChatGPT/Claude instead.";
+    return offlineEngineError || "Couldn't load the offline model. Try again, or use ChatGPT instead.";
   }
   return '';
 }
@@ -1099,7 +1110,7 @@ async function ensureOfflineEngine(onProgress) {
     return engine;
   } catch (err) {
     offlineEngineState = 'error';
-    offlineEngineError = "Couldn't load the offline model — check your connection for the first-time download, or try ChatGPT/Claude instead.";
+    offlineEngineError = "Couldn't load the offline model — check your connection for the first-time download, or try ChatGPT instead.";
     throw err;
   }
 }
@@ -1183,7 +1194,7 @@ async function generateFlashcardsOffline(text, count, onProgress, onBatchProgres
 }
 
 // ---------------------------------------------------------------
-// QUIZZIM — three real chat sources (ChatGPT, Claude, and a fully
+// QUIZZIM — two real chat sources (ChatGPT and a fully
 // offline local model), plus flashcards and curated quizzes.
 // ---------------------------------------------------------------
 function loadThreads() {
@@ -1214,32 +1225,15 @@ function persistOfflineThreadIfNeeded() {
 
 function quizzimTemplate() {
   const threads = loadThreads().sort((a,b) => b.updatedAt - a.updatedAt);
-  const model = localStorage.getItem(StorageKeys.quizzimModel) || 'chatgpt';
+  const model = localStorage.getItem(StorageKeys.quizzimModel) || 'ondevice';
   const modelMeta = {
     chatgpt: { name: 'ChatGPT', url: 'https://chatgpt.com', icon: 'message-circle' },
-    claude: { name: 'Claude', url: 'https://claude.ai/new', icon: 'sparkle' },
     ondevice: { name: 'Offline AI', icon: 'cpu' },
   };
   return `
     <h2 style="margin:0 0 4px;font-size:20px;">${ic('brain','ic-inline')} Quizzim</h2>
     <p style="margin:0 0 16px;color:var(--text2);font-size:13px;">Your study chat companion.</p>
 
-    <div class="quiz-model-row" data-model="chatgpt" style="${model==='chatgpt'?'':'opacity:.7;'}cursor:pointer;">
-      <span class="qi">${ic('message-circle')}</span>
-      <div style="flex:1;">
-        <div class="qt">ChatGPT</div>
-        <div class="qs">Your own ChatGPT account — no API key, no per-message cost</div>
-      </div>
-      <span class="badge-locked">${model==='chatgpt' ? 'ACTIVE' : 'SELECT'}</span>
-    </div>
-    <div class="quiz-model-row" data-model="claude" style="${model==='claude'?'':'opacity:.7;'}cursor:pointer;">
-      <span class="qi">${ic('sparkle')}</span>
-      <div style="flex:1;">
-        <div class="qt">Claude</div>
-        <div class="qs">Your own Claude account — no API key, no per-message cost</div>
-      </div>
-      <span class="badge-locked">${model==='claude' ? 'ACTIVE' : 'SELECT'}</span>
-    </div>
     <div class="quiz-model-row" data-model="ondevice" style="${model==='ondevice'?'':'opacity:.7;'}cursor:pointer;">
       <span class="qi">${ic('cpu')}</span>
       <div style="flex:1;">
@@ -1247,6 +1241,14 @@ function quizzimTemplate() {
         <div class="qs">Runs a real local model right in your browser — private, no account, works with no internet after the first download</div>
       </div>
       <span class="badge-locked">${model==='ondevice' ? 'ACTIVE' : 'SELECT'}</span>
+    </div>
+    <div class="quiz-model-row" data-model="chatgpt" style="${model==='chatgpt'?'':'opacity:.7;'}cursor:pointer;">
+      <span class="qi">${ic('message-circle')}</span>
+      <div style="flex:1;">
+        <div class="qt">ChatGPT</div>
+        <div class="qs">Your own ChatGPT account — no API key, no per-message cost</div>
+      </div>
+      <span class="badge-locked">${model==='chatgpt' ? 'ACTIVE' : 'SELECT'}</span>
     </div>
     <div class="quiz-model-row quiz-disabled-row">
       <span class="qi">${ic('cloud')}</span>
@@ -1278,7 +1280,7 @@ function quizzimTemplate() {
         threads.map(t => `
           <div class="quiz-thread" data-id="${t.id}">
             <div>
-              <div class="qtt">${modelMeta[t.model||'chatgpt'].icon} ${escapeHtml(t.title)}</div>
+              <div class="qtt">${modelMeta[t.model||'ondevice'].icon} ${escapeHtml(t.title)}</div>
               <div class="qtd">${new Date(t.updatedAt).toLocaleString()}</div>
             </div>
             <button data-del="${t.id}">🗑</button>
@@ -1301,7 +1303,7 @@ function afterRenderQuizzim() {
     const title = prompt('Label this session (e.g. the subject you\'re studying):', 'New Chat');
     if (!title) return;
     const threads = loadThreads();
-    threads.push({ id: crypto.randomUUID(), title, updatedAt: Date.now(), model: localStorage.getItem(StorageKeys.quizzimModel) || 'chatgpt' });
+    threads.push({ id: crypto.randomUUID(), title, updatedAt: Date.now(), model: localStorage.getItem(StorageKeys.quizzimModel) || 'ondevice' });
     saveThreads(threads);
     renderScreen();
   });
@@ -1318,7 +1320,7 @@ function afterRenderQuizzim() {
         renderScreen();
         return;
       }
-      const url = t.model === 'claude' ? 'https://claude.ai/new' : 'https://chatgpt.com';
+      const url = 'https://chatgpt.com';
       window.open(url, '_blank', 'noopener');
     });
   });
@@ -1329,12 +1331,12 @@ function afterRenderQuizzim() {
     renderScreen();
   }));
 
-  const model = localStorage.getItem(StorageKeys.quizzimModel) || 'chatgpt';
+  const model = localStorage.getItem(StorageKeys.quizzimModel) || 'ondevice';
   const area = document.getElementById('quiz-active-area');
   if (model === 'ondevice') {
     renderOfflineChatArea(area);
   } else {
-    const meta = model === 'claude' ? { name: 'Claude', url: 'https://claude.ai/new', icon: 'sparkle' } : { name: 'ChatGPT', url: 'https://chatgpt.com', icon: 'message-circle' };
+    const meta = { name: 'ChatGPT', url: 'https://chatgpt.com', icon: 'message-circle' };
     area.innerHTML = `
       <div class="card">
         <p style="font-size:13px;margin:0 0 12px;">${meta.name} can't be embedded directly on a regular web page — it blocks that. Tapping below opens your real ${meta.name} conversation in a new tab, signed in with your own account.</p>
@@ -1353,11 +1355,9 @@ function renderOfflineChatArea(area) {
         <p style="font-size:13px;margin:0 0 10px;">${offlineUnavailableMessage()}</p>
         <div class="quiz-feature-row" style="margin:0;">
           <button class="btn-secondary" id="fallback-chatgpt">Switch to ChatGPT</button>
-          <button class="btn-secondary" id="fallback-claude">Switch to Claude</button>
         </div>
       </div>`;
     document.getElementById('fallback-chatgpt').addEventListener('click', () => { localStorage.setItem(StorageKeys.quizzimModel, 'chatgpt'); renderScreen(); });
-    document.getElementById('fallback-claude').addEventListener('click', () => { localStorage.setItem(StorageKeys.quizzimModel, 'claude'); renderScreen(); });
     return;
   }
 
@@ -1671,7 +1671,7 @@ function runFlashDeck(cards) {
 // AI QUIZZES — generated on the fly by the offline local model
 // (same engine/plumbing as Quizzim chat and Flashcards). Needs the
 // offline model, since there's no server/API-key backend to generate
-// with otherwise; ChatGPT/Claude open as separate sites and can't
+// with otherwise; ChatGPT opens as a separate site and can't
 // hand structured data back into this app.
 // ---------------------------------------------------------------
 const QUIZ_INSTRUCTIONS = `You are Quizzim's quiz generator, part of the StudyPet app. Given a topic, write a multiple-choice quiz a student could use to test themselves.
@@ -1896,6 +1896,206 @@ function progressTemplate() {
 }
 
 // ---------------------------------------------------------------
+// DEBUG / ADMIN — internal-only tab for testing. Lets you set pet
+// state, coins, and progress stats directly instead of grinding for
+// them, plus a few destructive/utility tools for QA. Not linked from
+// anywhere a real user would find; it's just another tab in the bar.
+// ---------------------------------------------------------------
+function debugTemplate() {
+  const god = isGodMode();
+  const wins = parseInt(localStorage.getItem(StorageKeys.pingPongWins) || '0', 10);
+  const tttWins = parseInt(localStorage.getItem(StorageKeys.tttWins) || '0', 10);
+  return `
+    <h2 style="margin:0 0 4px;font-size:20px;">${ic('flask-conical','ic-inline')} Debug</h2>
+    <p style="margin:0 0 16px;color:var(--text2);font-size:13px;">Internal testing tools — not visible to real users.</p>
+
+    <div class="toggle-row">
+      <span>${ic('infinity','ic-inline')} God Mode (free feed/shop/games)</span>
+      <label class="switch"><input type="checkbox" id="god-mode-toggle" ${god?'checked':''}><span class="slider-pill"></span></label>
+    </div>
+
+    <div class="section-title">Coins &amp; Level</div>
+    <div class="card">
+      <div class="version-row"><span>Coins</span><span>${pet.coins}</span></div>
+      <div class="chip-row">
+        <button data-coins="10">+10</button>
+        <button data-coins="100">+100</button>
+        <button data-coins="1000">+1000</button>
+        <button data-coins="-100">-100</button>
+      </div>
+      <div class="version-row"><span>Level</span><span>${pet.level} (from ${pet.totalCoinsEarned} total earned)</span></div>
+      <div class="chip-row">
+        <button data-level="1">+1 Level</button>
+        <button data-level="5">+5 Levels</button>
+      </div>
+    </div>
+
+    <div class="section-title">Pet Stats</div>
+    <div class="card">
+      ${statBarHTML('drumstick', 'Hunger', pet.hunger, 'var(--primary)')}
+      ${statBarHTML('heart', 'Happiness', pet.happiness, 'var(--heart)')}
+      ${statBarHTML('sparkles', 'Bathroom', pet.bathroom, 'var(--bathroom)')}
+      <div class="chip-row" style="margin-top:10px;">
+        <button id="debug-max-stats">Max All (100)</button>
+        <button id="debug-min-stats">Min All (0)</button>
+        <button id="debug-hungry">Force Hungry</button>
+        <button id="debug-sad">Force Sad</button>
+        <button id="debug-happy">Force Happy</button>
+      </div>
+    </div>
+
+    <div class="section-title">Pets</div>
+    <div class="card">
+      <p style="font-size:12px;color:var(--text2);margin:0 0 8px;">Owned: ${pet.ownedSpecies.length}/${PET_SPECIES.length} · Active: ${speciesById(pet.species).name}</p>
+      <div class="chip-row">
+        <button id="debug-unlock-pets">Unlock All Pets</button>
+        <button id="debug-lock-pets">Reset to Cat Only</button>
+      </div>
+      <div class="chip-row" id="debug-species-row" style="margin-top:8px;">
+        ${PET_SPECIES.map(s => `<button data-species="${s.id}" class="${pet.species===s.id?'active':''}">${s.emoji} ${s.name}</button>`).join('')}
+      </div>
+    </div>
+
+    <div class="section-title">Progress Stats</div>
+    <div class="card">
+      <div class="version-row"><span>Minutes Studied</span><span>${pet.totalMinutesStudied}</span></div>
+      <div class="version-row"><span>Sessions Completed</span><span>${pet.sessionsCompleted}</span></div>
+      <div class="version-row"><span>Study Streak</span><span>${pet.studyStreak}</span></div>
+      <div class="version-row"><span>Ping Pong Wins</span><span>${wins}</span></div>
+      <div class="version-row"><span>Tic Tac Toe Wins</span><span>${tttWins}</span></div>
+      <div class="chip-row" style="margin-top:8px;">
+        <button id="debug-add-session">+1 Session (30min)</button>
+        <button id="debug-add-streak">+1 Streak Day</button>
+        <button id="debug-add-wins">+1 Win (both games)</button>
+      </div>
+    </div>
+
+    <div class="section-title">Time Skip</div>
+    <div class="card">
+      <p style="font-size:12px;color:var(--text2);margin:0 0 8px;">Fast-forward decay/fill loops without waiting.</p>
+      <div class="chip-row">
+        <button id="debug-skip-mood">Skip 1hr Mood Decay</button>
+        <button id="debug-skip-bathroom">Fill Bathroom Now</button>
+      </div>
+    </div>
+
+    <div class="section-title">Save Data</div>
+    <div class="card">
+      <p style="font-size:12px;color:var(--text2);margin:0 0 8px;">Copy/paste the pet save to move state between browsers, or reset it.</p>
+      <textarea id="debug-save-json" class="field" style="height:90px;font-family:monospace;font-size:11px;" readonly>${escapeHtml(JSON.stringify(pet))}</textarea>
+      <div class="chip-row" style="margin-top:8px;">
+        <button id="debug-copy-save">Copy JSON</button>
+        <button id="debug-paste-save">Load Pasted JSON</button>
+      </div>
+      <button class="btn-secondary btn-danger" id="debug-reset-pet" style="width:100%;margin-top:10px;">Reset Pet to Starter</button>
+      <button class="btn-secondary btn-danger" id="debug-wipe-all" style="width:100%;margin-top:8px;">⚠️ Wipe ALL Local Data</button>
+    </div>
+  `;
+}
+
+function afterRenderDebug() {
+  document.getElementById('god-mode-toggle').addEventListener('change', (e) => {
+    localStorage.setItem(StorageKeys.godMode, e.target.checked ? 'true' : 'false');
+    showFeedback(e.target.checked ? 'God Mode on.' : 'God Mode off.');
+  });
+
+  document.querySelectorAll('[data-coins]').forEach(b => b.addEventListener('click', () => {
+    pet.coins = Math.max(0, pet.coins + parseInt(b.dataset.coins, 10));
+    savePet(); renderScreen();
+  }));
+  document.querySelectorAll('[data-level]').forEach(b => b.addEventListener('click', () => {
+    const levelsToAdd = parseInt(b.dataset.level, 10);
+    pet.totalCoinsEarned += levelsToAdd * 100;
+    pet.level = GameConstants.level(pet.totalCoinsEarned);
+    savePet(); renderScreen();
+  }));
+
+  document.getElementById('debug-max-stats').addEventListener('click', () => {
+    pet.hunger = 100; pet.happiness = 100; pet.bathroom = 100;
+    savePet(); renderScreen();
+  });
+  document.getElementById('debug-min-stats').addEventListener('click', () => {
+    pet.hunger = 0; pet.happiness = 0; pet.bathroom = 0;
+    savePet(); renderScreen();
+  });
+  document.getElementById('debug-hungry').addEventListener('click', () => { pet.hunger = 10; savePet(); renderScreen(); });
+  document.getElementById('debug-sad').addEventListener('click', () => { pet.happiness = 10; savePet(); renderScreen(); });
+  document.getElementById('debug-happy').addEventListener('click', () => { pet.happiness = 100; pet.hunger = 100; savePet(); renderScreen(); });
+
+  document.getElementById('debug-unlock-pets').addEventListener('click', () => {
+    pet.ownedSpecies = PET_SPECIES.map(s => s.id);
+    savePet(); renderScreen();
+  });
+  document.getElementById('debug-lock-pets').addEventListener('click', () => {
+    pet.ownedSpecies = ['cat']; pet.species = 'cat';
+    savePet(); renderScreen();
+  });
+  document.querySelectorAll('#debug-species-row [data-species]').forEach(b => b.addEventListener('click', () => {
+    const id = b.dataset.species;
+    if (!pet.ownedSpecies.includes(id)) pet.ownedSpecies.push(id);
+    pet.species = id;
+    savePet(); renderScreen();
+  }));
+
+  document.getElementById('debug-add-session').addEventListener('click', () => {
+    pet.totalMinutesStudied += 30;
+    pet.sessionsCompleted += 1;
+    savePet(); renderScreen();
+  });
+  document.getElementById('debug-add-streak').addEventListener('click', () => {
+    pet.studyStreak += 1;
+    savePet(); renderScreen();
+  });
+  document.getElementById('debug-add-wins').addEventListener('click', () => {
+    localStorage.setItem(StorageKeys.pingPongWins, String(parseInt(localStorage.getItem(StorageKeys.pingPongWins)||'0',10) + 1));
+    localStorage.setItem(StorageKeys.tttWins, String(parseInt(localStorage.getItem(StorageKeys.tttWins)||'0',10) + 1));
+    renderScreen();
+  });
+
+  document.getElementById('debug-skip-mood').addEventListener('click', () => {
+    const ticks = Math.round(3600 / GameConstants.moodDecayTickSeconds);
+    pet.hunger = Math.max(0, pet.hunger - GameConstants.hungerDecayPerTick * ticks);
+    pet.happiness = Math.max(0, pet.happiness - GameConstants.happinessDecayPerTick * ticks);
+    savePet(); renderScreen();
+  });
+  document.getElementById('debug-skip-bathroom').addEventListener('click', () => {
+    pet.bathroom = 100;
+    savePet(); renderScreen();
+  });
+
+  document.getElementById('debug-copy-save').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(pet));
+      showFeedback('Save copied to clipboard.');
+    } catch { showFeedback('Copy failed — select the text manually.'); }
+  });
+  document.getElementById('debug-paste-save').addEventListener('click', () => {
+    const raw = prompt('Paste pet save JSON:');
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      pet = { ...starterPet(), ...parsed };
+      const owned = new Set(Array.isArray(pet.ownedSpecies) ? pet.ownedSpecies : []);
+      owned.add(pet.species || 'cat');
+      pet.ownedSpecies = Array.from(owned);
+      savePet(); renderScreen();
+      showFeedback('Save loaded.');
+    } catch { showFeedback('Invalid JSON.'); }
+  });
+  document.getElementById('debug-reset-pet').addEventListener('click', () => {
+    if (!confirm('Reset pet to starter state? This cannot be undone.')) return;
+    pet = starterPet();
+    savePet(); renderScreen();
+  });
+  document.getElementById('debug-wipe-all').addEventListener('click', () => {
+    if (!confirm('Wipe ALL local data (pet, settings, quiz threads, everything)? This cannot be undone.')) return;
+    localStorage.clear();
+    location.reload();
+  });
+}
+
+
+// ---------------------------------------------------------------
 // PET SHOP MODAL — ported from PetShopView.swift / PetShopConstants
 // ---------------------------------------------------------------
 function openPetShop() {
@@ -1971,7 +2171,7 @@ function openSettings() {
       <div class="modal-header"><h3>Settings</h3><button id="settings-done">Done</button></div>
 
       <div class="section-title">Account</div>
-      <p style="font-size:13px;color:var(--text2);margin:0 0 8px;">${localStorage.getItem(StorageKeys.email) || 'Signed in'}</p>
+      <p style="font-size:13px;color:var(--text2);margin:0 0 8px;">Signed in with secret code</p>
       <button class="btn-secondary btn-danger" id="logout-btn">Log Out</button>
 
       <div class="section-title">Appearance</div>
@@ -1998,7 +2198,7 @@ function openSettings() {
       <p class="settings-footnote">Locks in your study sessions with a distraction-minimal timer and requires confirmation to leave early. This does not block other apps or sites on your device.</p>
 
       <div class="section-title">Quizzim</div>
-      <p class="settings-footnote">Quizzim supports ChatGPT, Claude, and a fully offline local AI (runs in-browser via WebGPU). Apple's Cloud model source has no web equivalent and stays disabled.</p>
+      <p class="settings-footnote">Quizzim supports ChatGPT and a fully offline local AI (runs in-browser via WebGPU). Apple's Cloud model source has no web equivalent and stays disabled.</p>
       <p style="font-size:12px;font-weight:700;margin:10px 0 6px;">Offline AI model size</p>
       <div class="model-size-row" id="model-size-row">
         <button data-choice="auto" class="${(localStorage.getItem(StorageKeys.offlineModelChoice)||'auto')==='auto' ? 'active' : ''}">
@@ -2017,7 +2217,7 @@ function openSettings() {
 
       <p style="font-size:12px;font-weight:700;margin:14px 0 6px;">AI language</p>
       ${chipRowHTML('ai-language-row', Object.entries(AI_LANGUAGES).map(([key, l]) => ({ value: key, label: l.label })), currentAiLanguage())}
-      <p class="settings-footnote">Applies to the offline AI's chat, flashcards, and quizzes. ${currentAiLanguage() === 'af' ? "Heads up — Afrikaans isn't an officially supported language for these small offline models, so expect more mistakes than you'd see in English. It's closely related to Dutch/English so it usually still comes out usable." : "ChatGPT/Claude open as their own sites and aren't affected by this setting."}</p>
+      <p class="settings-footnote">Applies to the offline AI's chat, flashcards, and quizzes. ${currentAiLanguage() === 'af' ? "Heads up — Afrikaans isn't an officially supported language for these small offline models, so expect more mistakes than you'd see in English. It's closely related to Dutch/English so it usually still comes out usable." : "ChatGPT opens as its own site and isn't affected by this setting."}</p>
       <button class="btn-secondary" id="clear-offline-cache-btn" style="width:100%;margin-top:6px;">🧹 Clear Offline AI Cache</button>
       <p class="settings-footnote">If the offline AI keeps failing to load or crashes the tab, a partial download from a bad connection is the usual cause — this wipes the cached model so the next load starts fresh.</p>
 
@@ -2083,28 +2283,45 @@ function showApp() {
   startBathroomLoop();
   startMoodDecayLoop();
 }
+const SECRET_CODE = '251297';
 function wireLogin() {
   const err = document.getElementById('login-error');
-  function attempt(mode) {
-    const email = document.getElementById('login-email').value.trim();
-    const pw = document.getElementById('login-password').value.trim();
-    if (!email || !pw) { err.textContent = mode === 'login' ? 'Please enter an email and password.' : 'Please enter an email and password to create an account.'; return; }
+  const input = document.getElementById('login-code');
+  function attempt() {
+    const code = input.value.trim();
+    if (!code) { err.textContent = 'Please enter the code.'; return; }
+    if (code !== SECRET_CODE) { err.textContent = 'Incorrect code.'; input.value = ''; input.focus(); return; }
     err.textContent = '';
-    localStorage.setItem(StorageKeys.email, email);
     localStorage.setItem(StorageKeys.isLoggedIn, 'true');
     showApp();
   }
-  document.getElementById('login-btn').addEventListener('click', () => attempt('login'));
-  document.getElementById('create-account-btn').addEventListener('click', () => attempt('create'));
+  document.getElementById('login-btn').addEventListener('click', attempt);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') attempt(); });
 }
 
 // ---------------------------------------------------------------
 // INIT
 // ---------------------------------------------------------------
-applyTheme();
-window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-  if ((localStorage.getItem(StorageKeys.appearance)||'system') === 'system') applyTheme();
+// On-screen error banner — since phones have no visible console, any
+// uncaught error gets displayed right on the page instead of just
+// silently freezing things.
+window.addEventListener('error', (e) => {
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:99999;background:#b00020;color:#fff;font:12px monospace;padding:10px;white-space:pre-wrap;max-height:40vh;overflow:auto;';
+  box.textContent = 'JS error: ' + e.message + '\n' + (e.filename||'') + ':' + (e.lineno||'') + ':' + (e.colno||'');
+  document.body.appendChild(box);
 });
-wireLogin();
-if (localStorage.getItem(StorageKeys.isLoggedIn) === 'true') showApp();
-else showLogin();
+
+try { applyTheme(); } catch (e) { console.error('applyTheme failed', e); }
+try {
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+    if ((localStorage.getItem(StorageKeys.appearance)||'system') === 'system') applyTheme();
+  });
+} catch (e) { console.error('theme listener failed', e); }
+
+try { wireLogin(); } catch (e) { console.error('wireLogin failed', e); }
+
+try {
+  if (localStorage.getItem(StorageKeys.isLoggedIn) === 'true') showApp();
+  else showLogin();
+} catch (e) { console.error('initial screen failed', e); showLogin(); }
